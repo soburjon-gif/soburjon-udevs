@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="uz">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Supabase Chat</title>
+    <style>
+        :root { --bg:#0b0f14; --card:#111721; --muted:#7a8aa0; --text:#eaf2ff; --accent:#2dd4bf; --line:#1d2633; }
+        *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell}
+        .wrap{display:grid;grid-template-columns:260px 1fr;min-height:100vh}
+        .side{border-right:1px solid var(--line);background:var(--card);padding:14px}
+        .brand{display:flex;align-items:center;gap:8px;font-weight:700;margin-bottom:10px}
+        .brand .dot{width:8px;height:8px;border-radius:50%;background:var(--accent)}
+        .me{display:flex;align-items:center;gap:8px;margin:10px 0 16px;color:var(--muted)}
+        .who{font-weight:700;color:var(--text)}
+        .onlist{display:flex;flex-direction:column;gap:6px;max-height:calc(100vh - 180px);overflow:auto}
+        .user{display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:10px}
+        .status{width:8px;height:8px;border-radius:50%;background:#22c55e;flex:0 0 8px}
+        .main{display:grid;grid-template-rows:auto 1fr auto;min-height:100vh}
+        .head{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--card)}
+        .room{font-weight:700}
+        .count{color:var(--muted)}
+        .log{padding:14px;overflow:auto}
+        .msg{padding:10px 12px;border:1px solid var(--line);background:var(--card);border-radius:12px;max-width:70%;margin:6px 0}
+        .mine{margin-left:auto;border-color:#264653}
+        .meta{font-size:12px;color:var(--muted);margin-top:4px}
+        .composer{display:flex;gap:8px;padding:12px;border-top:1px solid var(--line);background:var(--card)}
+        .composer input{flex:1;border:1px solid var(--line);background:transparent;color:var(--text);padding:12px;border-radius:12px;outline:none}
+        .composer button{border:0;background:var(--accent);color:#052b2b;font-weight:700;padding:12px 16px;border-radius:12px;cursor:pointer}
+        @media (max-width:900px){.wrap{grid-template-columns:1fr}.side{display:none}}
+    </style>
+</head>
+<body>
+<div class="wrap">
+    <aside class="side">
+        <div class="brand"><div class="dot"></div> Supabase Chat</div>
+        <div class="me">👤 <span class="who" id="meName">—</span></div>
+        <div style="color:var(--muted);margin:8px 0 6px">Online foydalanuvchilar</div>
+        <div class="onlist" id="onlineList"></div>
+    </aside>
+
+    <main class="main">
+        <div class="head">
+            <div class="room">#general</div>
+            <div class="count" id="onlineCount">0 online</div>
+        </div>
+
+        <div class="log" id="log"></div>
+
+        <div class="composer">
+            <input id="msg" placeholder="Xabar yozing…" autocomplete="off" />
+            <button id="send">Yuborish</button>
+        </div>
+    </main>
+</div>
+
+<script type="module">
+    import { createClient } from "https://esm.sh/@supabase/supabase-js";
+
+    // 🔧 Shu yerlarni o'zingiznikiga almashtiring:
+    const SUPABASE_URL = "https://xwadsbhupoibgvsykbsl.supabase.co";
+    const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh3YWRzYmh1cG9pYmd2c3lrYnNsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjIwNzMxNzAsImV4cCI6MjA3NzY0OTE3MH0.JBGjjuIowxlReSN9SuipvEVS3jbm3_LN8j40yzQpk9w";
+
+    const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    // Foydalanuvchi identi
+    const me = {
+        id: crypto.randomUUID(),
+        name: prompt("Ismingiz?", "Mehmon")?.trim() || "Mehmon",
+        room: "general"
+    };
+    document.getElementById("meName").textContent = me.name;
+
+    // --- 1) Eski xabarlar (DB'dan)
+    async function loadHistory() {
+        const { data, error } = await supabase
+            .from("messages")
+            .select("*")
+            .eq("room", me.room)
+            .order("id", { ascending: true })
+            .limit(200);
+        if (!error && data) data.forEach(renderMsg);
+    }
+
+    // --- 2) Realtime: yangi xabarlar (DB -> postgres_changes)
+    const changes = supabase
+        .channel("db:messages")
+        .on("postgres_changes",
+            { event: "INSERT", schema: "public", table: "messages", filter: `room=eq.${me.room}` },
+            (payload) => renderMsg(payload.new)
+        )
+        .subscribe();
+
+    // --- 3) Presence: online / offline
+    const presence = supabase.channel(`presence:${me.room}`, {
+        config: { presence: { key: me.id } }
+    });
+
+    function updatePresenceList() {
+        const state = presence.presenceState(); // { <userId>: [{name, ...}], ... }
+        const users = Object.values(state).flat().map(x => x.name);
+        const unique = [...new Set(users)];
+        const list = document.getElementById("onlineList");
+        list.innerHTML = "";
+        unique.forEach(u => {
+            const item = document.createElement("div");
+            item.className = "user";
+            item.innerHTML = `<span class="status"></span> <span>${u}</span>`;
+            list.appendChild(item);
+        });
+        document.getElementById("onlineCount").textContent = `${unique.length} online`;
+    }
+
+    presence.on("presence", { event: "sync" }, updatePresenceList);
+
+    await presence.subscribe(async (status) => {
+        if (status === "SUBSCRIBED") {
+            // Men online ekanimni bildiraman
+            presence.track({ id: me.id, name: me.name, at: Date.now() });
+        }
+    });
+
+    // --- 4) Xabar yuborish (DB'ga INSERT qilamiz)
+    async function sendMessage(text) {
+        text = text.trim();
+        if (!text) return;
+        await supabase.from("messages").insert([{ room: me.room, user_name: me.name, text }]);
+    }
+
+    // UI: yuborish tugmasi va Enter
+    document.getElementById("send").onclick = () => sendMessage(document.getElementById("msg").value).then(() => {
+        document.getElementById("msg").value = "";
+    });
+    document.getElementById("msg").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") document.getElementById("send").click();
+    });
+
+    // Xabarni chizish
+    function renderMsg(m) {
+        const box = document.createElement("div");
+        box.className = "msg" + (m.user_name === me.name ? " mine" : "");
+        box.innerHTML = `
+      <div><b>${escapeHTML(m.user_name)}</b>: ${linkify(escapeHTML(m.text))}</div>
+      <div class="meta">${new Date(m.inserted_at || Date.now()).toLocaleTimeString()}</div>
+    `;
+        const log = document.getElementById("log");
+        log.appendChild(box);
+        log.scrollTop = log.scrollHeight;
+    }
+
+    // Kichik util
+    function escapeHTML(s){return s.replace(/[&<>"']/g,m=>({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]))}
+    function linkify(s){return s.replace(/(https?:\/\/[^\s]+)/g,'<a href="$1" target="_blank" rel="noreferrer noopener">$1</a>')}
+
+    // start
+    await loadHistory();
+</script>
+</body>
+</html>
